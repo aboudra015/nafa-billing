@@ -4,7 +4,8 @@ import type { Db } from '../db.js';
 import { config } from '../config.js';
 import { fcfa, frDate, HttpError } from '../util.js';
 import { html, page, type Safe } from '../views/html.js';
-import { login, rotateApiKey, signup } from '../services/accounts.js';
+import { createSession, destroySession, login, orgBySession, rotateApiKey, signup } from '../services/accounts.js';
+import { assertWebhookUrl, rateLimit, signMessage, verifiedMessage } from '../security.js';
 import { cancelSubscription, createOneOffInvoice, createSubscription } from '../services/billing.js';
 import { recordManualPayment } from '../services/payments.js';
 import { sendManualReminder } from '../services/dunning.js';
@@ -37,13 +38,19 @@ function shell(req: FastifyRequest, active: string, title: string, body: Safe): 
       <nav>${nav.map(([href, label]) => html`<a href="${href}" class="${href === active ? 'on' : ''}">${label}</a>`)}</nav>
       <span class="sp"></span><span class="mut" style="color:#bfe0d5">${req.org.name}</span>
       <form method="post" action="/logout"><button class="small sec" style="background:transparent;color:#fff;border-color:#7fb8a8">Déconnexion</button></form></header>
-      <main>${q.ok ? html`<div class="flash">${q.ok}</div>` : ''}${q.err ? html`<div class="flash err">${q.err}</div>` : ''}
+      <main>${flash(q.ok, q.s, '')}${flash(q.err, q.s, ' err')}
       <h1>${title}</h1>${body}</main>`,
   );
 }
 
+/** Les messages passent par l'URL mais sont signés : impossible d'afficher un texte forgé par un tiers. */
+const flash = (msg: unknown, sig: unknown, cls: string) => {
+  const m = verifiedMessage(msg, sig);
+  return m ? html`<div class="flash${cls}">${m}</div>` : '';
+};
+
 const go = (reply: FastifyReply, path: string, kind: 'ok' | 'err', msg: string) =>
-  reply.redirect(`${path}${path.includes('?') ? '&' : '?'}${kind}=${encodeURIComponent(msg)}`, 303);
+  reply.redirect(`${path}${path.includes('?') ? '&' : '?'}${kind}=${encodeURIComponent(msg)}&s=${signMessage(msg)}`, 303);
 
 /** Exécute une action de formulaire et redirige avec un message (succès ou erreur lisible). */
 async function action(reply: FastifyReply, back: string, ok: string, fn: () => Promise<unknown>) {
@@ -65,9 +72,9 @@ export async function dashboardRoutes(app: FastifyInstance, { db }: { db: Db }) 
     const c = req.cookies[COOKIE];
     const un = c ? req.unsignCookie(c) : null;
     if (!un?.valid || !un.value) return reply.redirect('/login', 303);
-    const { rows } = await db.query('SELECT * FROM organizations WHERE id::text=$1', [un.value]);
-    if (!rows[0]) return reply.redirect('/login', 303);
-    req.org = rows[0];
+    const org = await orgBySession(db, un.value);
+    if (!org) return reply.redirect('/login', 303);
+    req.org = org;
   }
 
   // ---------- Authentification ----------
@@ -76,39 +83,50 @@ export async function dashboardRoutes(app: FastifyInstance, { db }: { db: Db }) 
       <p class="mut" style="text-align:center;margin-top:0">Facturez. Encaissez par Wave et Orange Money. Relancez automatiquement.</p>
       <div class="card">${err ? html`<div class="flash err">${err}</div>` : ''}${form}</div></div>`);
 
+  const authError = (reply: FastifyReply, path: string, msg: string) =>
+    reply.redirect(`${path}?err=${encodeURIComponent(msg)}&s=${signMessage(msg)}`, 303);
+
   app.get('/', async (req, reply) => reply.redirect(req.cookies[COOKIE] ? '/dashboard' : '/login', 303));
 
-  app.get<{ Querystring: { err?: string } }>('/login', async (req, reply) =>
+  app.get<{ Querystring: { err?: string; s?: string } }>('/login', async (req, reply) =>
     reply.type('text/html').send(authPage('Connexion', html`<h1>Connexion</h1><form method="post" action="/login">
       <label>E-mail</label><input name="email" type="email" required autofocus>
       <label style="margin-top:10px">Mot de passe</label><input name="password" type="password" required>
-      <p><button style="width:100%">Se connecter</button></p></form><p class="mut">Pas encore de compte ? <a href="/signup">Créer mon espace</a></p>`, req.query.err)));
+      <p><button style="width:100%">Se connecter</button></p></form><p class="mut">Pas encore de compte ? <a href="/signup">Créer mon espace</a></p>`, verifiedMessage(req.query.err, req.query.s) ?? undefined)));
 
   app.post<{ Body: { email?: string; password?: string } }>('/login', async (req, reply) => {
-    const org = await login(db, req.body?.email ?? '', req.body?.password ?? '');
-    if (!org) return reply.redirect('/login?err=' + encodeURIComponent('E-mail ou mot de passe incorrect'), 303);
-    reply.setCookie(COOKIE, org.id, cookieOpts);
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    // Anti force brute : par IP et par compte visé
+    if (!rateLimit(`login-ip:${req.ip}`, 30, 15 * 60_000) || !rateLimit(`login-email:${email}`, 10, 15 * 60_000))
+      return authError(reply, '/login', 'Trop de tentatives. Réessayez dans 15 minutes.');
+    const org = await login(db, email, String(req.body?.password ?? ''));
+    if (!org) return authError(reply, '/login', 'E-mail ou mot de passe incorrect');
+    reply.setCookie(COOKIE, await createSession(db, org.id), cookieOpts);
     return reply.redirect('/dashboard', 303);
   });
 
-  app.get<{ Querystring: { err?: string } }>('/signup', async (req, reply) =>
+  app.get<{ Querystring: { err?: string; s?: string } }>('/signup', async (req, reply) =>
     reply.type('text/html').send(authPage('Créer un compte', html`<h1>Créer mon espace marchand</h1><form method="post" action="/signup">
       <label>Nom de l’entreprise</label><input name="name" required autofocus>
       <label style="margin-top:10px">E-mail</label><input name="email" type="email" required>
       <label style="margin-top:10px">Mot de passe (8 caractères min.)</label><input name="password" type="password" minlength="8" required>
-      <p><button style="width:100%">Créer mon compte</button></p></form><p class="mut">Déjà inscrit ? <a href="/login">Se connecter</a></p>`, req.query.err)));
+      <p><button style="width:100%">Créer mon compte</button></p></form><p class="mut">Déjà inscrit ? <a href="/login">Se connecter</a></p>`, verifiedMessage(req.query.err, req.query.s) ?? undefined)));
 
   app.post<{ Body: { name?: string; email?: string; password?: string } }>('/signup', async (req, reply) => {
+    if (!rateLimit(`signup-ip:${req.ip}`, 10, 60 * 60_000)) return authError(reply, '/signup', 'Trop d’inscriptions depuis cette adresse. Réessayez plus tard.');
     try {
-      const org = await signup(db, { name: req.body?.name ?? '', email: req.body?.email ?? '', password: req.body?.password ?? '' });
-      reply.setCookie(COOKIE, org.id, cookieOpts);
+      const org = await signup(db, { name: String(req.body?.name ?? ''), email: String(req.body?.email ?? ''), password: String(req.body?.password ?? '') });
+      reply.setCookie(COOKIE, await createSession(db, org.id), cookieOpts);
       return go(reply, '/dashboard/settings', 'ok', 'Bienvenue ! Voici votre clé API.');
     } catch (e: any) {
-      return reply.redirect('/signup?err=' + encodeURIComponent(e instanceof HttpError ? e.message : 'Inscription impossible'), 303);
+      return authError(reply, '/signup', e instanceof HttpError ? e.message : 'Inscription impossible');
     }
   });
 
-  app.post('/logout', async (_req, reply) => {
+  app.post('/logout', async (req, reply) => {
+    const c = req.cookies[COOKIE];
+    const un = c ? req.unsignCookie(c) : null;
+    if (un?.valid && un.value) await destroySession(db, un.value);
     reply.clearCookie(COOKIE, { path: '/' });
     return reply.redirect('/login', 303);
   });
@@ -407,7 +425,7 @@ export async function dashboardRoutes(app: FastifyInstance, { db }: { db: Db }) 
     d.post<{ Body: Record<string, string> }>('/dashboard/settings', async (req, reply) =>
       action(reply, '/dashboard/settings', 'Paramètres enregistrés', async () => {
         const url = (req.body?.webhook_url ?? '').trim();
-        if (url && !/^https?:\/\/.+/.test(url)) throw new HttpError(422, 'URL de webhook invalide');
+        if (url) assertWebhookUrl(url);
         const days = Math.min(90, Math.max(0, Math.round(num(req.body?.net_payment_days) || 0)));
         await db.query('UPDATE organizations SET webhook_url=$2, net_payment_days=$3 WHERE id=$1', [req.org.id, url || null, days]);
       }));

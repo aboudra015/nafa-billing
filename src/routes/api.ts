@@ -5,6 +5,7 @@ import { withTx } from '../db.js';
 import { HttpError } from '../util.js';
 import { orgByApiKey, publicOrg } from '../services/accounts.js';
 import { validateChargeProperties } from '../services/pricing.js';
+import { assertWebhookUrl } from '../security.js';
 import {
   cancelSubscription,
   createOneOffInvoice,
@@ -102,6 +103,7 @@ export async function apiRoutes(app: FastifyInstance, { db }: { db: Db }) {
     const b = z
       .object({ webhook_url: z.string().url().nullable().optional(), net_payment_days: z.number().int().min(0).max(90).optional() })
       .parse(req.body);
+    if (b.webhook_url) assertWebhookUrl(b.webhook_url);
     const { rows } = await db.query(
       `UPDATE organizations
           SET webhook_url = CASE WHEN $2::boolean THEN $3 ELSE webhook_url END,

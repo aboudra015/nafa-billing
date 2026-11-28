@@ -8,9 +8,10 @@ import { HttpError } from './util.js';
 import { apiRoutes } from './routes/api.js';
 import { publicRoutes } from './routes/public.js';
 import { dashboardRoutes } from './routes/dashboard.js';
+import { registerSecurity } from './security.js';
 
 export async function buildApp(db: Db, opts: { logger?: boolean } = {}) {
-  const app = Fastify({ logger: opts.logger ?? false, trustProxy: true, bodyLimit: 1_048_576 });
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: (_addr: string, hop: number) => hop < config.trustProxyHops, bodyLimit: 1_048_576 });
 
   // Conserve le corps brut (nécessaire pour vérifier la signature des webhooks Wave)
   app.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
@@ -22,6 +23,7 @@ export async function buildApp(db: Db, opts: { logger?: boolean } = {}) {
       done(new HttpError(400, 'JSON invalide', 'invalid_json') as any, undefined);
     }
   });
+  registerSecurity(app);
   await app.register(formbody);
   await app.register(cookie, { secret: config.sessionSecret });
 

@@ -68,6 +68,8 @@ Ajoutez par exemple `app.nafabilling.com` dans les réglages de la plateforme. D
 
 Par défaut, Wave et Orange Money tournent en **bac à sable** : le bouton de paiement ouvre un simulateur qui rejoue exactement le chemin d'un vrai callback (signature comprise). Aucun argent ne circule.
 
+> ⚠️ En bac à sable, **n'importe qui** peut « payer » une facture via le simulateur : n'envoyez pas de vraies factures tant qu'aucun opérateur n'est en production. Dès qu'un opérateur passe en `live`, le simulateur de l'autre est automatiquement désactivé (sinon une vraie facture pourrait être soldée sans argent). En `live`, l'application refuse de démarrer si les clés et le secret de webhook ne sont pas définis.
+
 | Opérateur | Variables | Callback à déclarer chez l'opérateur |
 |---|---|---|
 | Wave | `WAVE_MODE=live`, `WAVE_API_KEY`, `WAVE_WEBHOOK_SECRET` | `https://<votre-url>/webhooks/wave` |
@@ -117,8 +119,14 @@ L'en-tête `X-Nafa-Signature` a la forme `t=<timestamp>,v1=<signature>`, où `si
 
 ```js
 const [t, v1] = header.split(',').map((p) => p.split('=')[1]);
-const ok = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex') === v1;
+const expected = crypto.createHmac('sha256', secret).update(`${t}.${rawBody}`).digest('hex');
+const ok =
+  Math.abs(Date.now() / 1000 - Number(t)) < 300 && // anti-rejeu : 5 minutes
+  v1?.length === expected.length &&
+  crypto.timingSafeEqual(Buffer.from(v1), Buffer.from(expected)); // comparaison à temps constant
 ```
+
+L'URL de webhook doit être publique (`https://` obligatoire en production) : les adresses internes ou privées sont refusées et les redirections ne sont pas suivies.
 
 ## Architecture
 

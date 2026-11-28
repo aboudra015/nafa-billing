@@ -84,6 +84,7 @@ export async function confirmPayment(
   status: 'succeeded' | 'failed',
   raw: unknown,
   now = new Date(),
+  paid?: { amount?: number; currency?: string },
 ) {
   return withTx(db, async (tx) => {
     const { rows } = match.paymentId
@@ -92,6 +93,10 @@ export async function confirmPayment(
     const payment = rows[0];
     if (!payment) throw new HttpError(404, 'Paiement introuvable', 'not_found');
     if (payment.status !== 'pending') return { payment, changed: false };
+    // Défense en profondeur : un paiement « réussi » d'un montant ou d'une devise inattendus ne solde pas la facture
+    if (status === 'succeeded' && paid &&
+        ((paid.amount !== undefined && !(paid.amount >= payment.amount)) || (paid.currency !== undefined && paid.currency !== 'XOF')))
+      status = 'failed';
 
     const merged = { ...(payment.raw ?? {}), callback: raw };
     const { rows: up } = await tx.query(

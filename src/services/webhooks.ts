@@ -1,5 +1,6 @@
 import type { Db, Queryable } from '../db.js';
 import { hmacHex, token } from '../util.js';
+import { safeWebhookFetch } from '../security.js';
 
 export type WebhookEvent =
   | 'invoice.created'
@@ -28,7 +29,7 @@ export function signWebhook(secret: string, body: string, timestamp = Math.floor
 
 const MAX_ATTEMPTS = 8;
 
-export async function deliverPendingWebhooks(db: Db, fetchImpl: typeof fetch = fetch, limit = 50): Promise<number> {
+export async function deliverPendingWebhooks(db: Db, fetchImpl: typeof fetch = safeWebhookFetch, limit = 50): Promise<number> {
   const { rows } = await db.query(
     `SELECT d.id, d.payload, d.attempts, o.webhook_url, o.webhook_secret
        FROM webhook_deliveries d JOIN organizations o ON o.id = d.org_id
@@ -48,7 +49,7 @@ export async function deliverPendingWebhooks(db: Db, fetchImpl: typeof fetch = f
         body,
         signal: AbortSignal.timeout(10_000),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`); // les redirections (3xx) ne sont pas suivies
       await db.query(`UPDATE webhook_deliveries SET status='delivered', attempts=$2, last_error=NULL WHERE id=$1`, [d.id, attempts]);
       delivered++;
     } catch (e: any) {
