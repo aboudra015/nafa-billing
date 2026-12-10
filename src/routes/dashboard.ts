@@ -3,6 +3,7 @@ import type { Db } from '../db.js';
 
 import { config } from '../config.js';
 import { fcfa, frDate, HttpError } from '../util.js';
+import { motionHead } from '../views/uiMotion.js';
 import { html, page, type Safe } from '../views/html.js';
 import { login, rotateApiKey, signup } from '../services/accounts.js';
 import { cancelSubscription, createOneOffInvoice, createSubscription } from '../services/billing.js';
@@ -72,9 +73,9 @@ export async function dashboardRoutes(app: FastifyInstance, { db }: { db: Db }) 
 
   // ---------- Authentification ----------
   const authPage = (title: string, form: Safe, err?: string) =>
-    page(title, html`<div class="auth"><a class="brand" href="/">Nafa <b style="color:var(--gold)">Billing</b></a>
-      <p class="mut" style="text-align:center;margin-top:0">Facturez. Encaissez par Wave et Orange Money. Relancez automatiquement.</p>
-      <div class="card">${err ? html`<div class="flash err">${err}</div>` : ''}${form}</div></div>`);
+    page(title, html`<div class="auth"><a class="brand" href="/" data-um-reveal>Nafa <b style="color:var(--gold)">Billing</b></a>
+      <p class="mut" style="text-align:center;margin-top:0" data-um-reveal data-um-delay="80">Facturez. Encaissez par Wave et Orange Money. Relancez automatiquement.</p>
+      <div class="card" data-um-spotlight data-um-reveal data-um-delay="160">${err ? html`<div class="flash err">${err}</div>` : ''}${form}</div></div>`, motionHead());
 
   app.get('/', async (req, reply) => reply.redirect(req.cookies[COOKIE] ? '/dashboard' : '/login', 303));
 
@@ -82,7 +83,7 @@ export async function dashboardRoutes(app: FastifyInstance, { db }: { db: Db }) 
     reply.type('text/html').send(authPage('Connexion', html`<h1>Connexion</h1><form method="post" action="/login">
       <label>E-mail</label><input name="email" type="email" required autofocus>
       <label style="margin-top:10px">Mot de passe</label><input name="password" type="password" required>
-      <p><button style="width:100%">Se connecter</button></p></form><p class="mut">Pas encore de compte ? <a href="/signup">Créer mon espace</a></p>`, req.query.err)));
+      <p><button style="width:100%" data-um-magnetic="0.12" data-um-hover>Se connecter</button></p></form><p class="mut">Pas encore de compte ? <a href="/signup">Créer mon espace</a></p>`, req.query.err)));
 
   app.post<{ Body: { email?: string; password?: string } }>('/login', async (req, reply) => {
     const org = await login(db, req.body?.email ?? '', req.body?.password ?? '');
@@ -96,7 +97,7 @@ export async function dashboardRoutes(app: FastifyInstance, { db }: { db: Db }) 
       <label>Nom de l’entreprise</label><input name="name" required autofocus>
       <label style="margin-top:10px">E-mail</label><input name="email" type="email" required>
       <label style="margin-top:10px">Mot de passe (8 caractères min.)</label><input name="password" type="password" minlength="8" required>
-      <p><button style="width:100%">Créer mon compte</button></p></form><p class="mut">Déjà inscrit ? <a href="/login">Se connecter</a></p>`, req.query.err)));
+      <p><button style="width:100%" data-um-magnetic="0.12" data-um-hover>Créer mon compte</button></p></form><p class="mut">Déjà inscrit ? <a href="/login">Se connecter</a></p>`, req.query.err)));
 
   app.post<{ Body: { name?: string; email?: string; password?: string } }>('/signup', async (req, reply) => {
     try {

@@ -3,6 +3,7 @@ import type { Db } from '../db.js';
 import { config } from '../config.js';
 import { fcfa, frDate, HttpError } from '../util.js';
 import { html, page } from '../views/html.js';
+import { motionHead } from '../views/uiMotion.js';
 import { confirmPayment, startCheckout } from '../services/payments.js';
 import { parseWaveEvent, signWaveSandbox, verifyWaveSignature } from '../providers/wave.js';
 
@@ -27,7 +28,7 @@ export async function publicRoutes(app: FastifyInstance, { db }: { db: Db }) {
             ? html`<div class="flash">Paiement en cours de confirmation par l’opérateur… Actualisez dans quelques secondes.</div>`
             : '';
     const body = html`<div class="pay">
-      <div class="card">
+      <div class="card" data-um-reveal>
         <div class="mut">${inv.org_name}</div>
         <h1 style="margin:4px 0 0">Facture ${inv.number}</h1>
         <div class="mut">Pour ${inv.customer_name} · émise le ${frDate(inv.issued_at)}</div>
@@ -41,13 +42,13 @@ export async function publicRoutes(app: FastifyInstance, { db }: { db: Db }) {
           <tr><th>Total</th><th class="n">${fcfa(inv.total)}</th></tr></table>
         ${notice}
         ${inv.status === 'finalized'
-          ? html`<form method="post" action="/pay/${inv.pay_token}/checkout"><input type="hidden" name="provider" value="wave"><button class="paybtn wave">Payer avec Wave</button></form>
-             <form method="post" action="/pay/${inv.pay_token}/checkout"><input type="hidden" name="provider" value="orange_money"><button class="paybtn om">Payer avec Orange Money</button></form>`
+          ? html`<form method="post" action="/pay/${inv.pay_token}/checkout"><input type="hidden" name="provider" value="wave"><button class="paybtn wave" data-um-hover>Payer avec Wave</button></form>
+             <form method="post" action="/pay/${inv.pay_token}/checkout"><input type="hidden" name="provider" value="orange_money"><button class="paybtn om" data-um-hover>Payer avec Orange Money</button></form>`
           : ''}
       </div>
-      <p class="mut" style="text-align:center;font-size:13px">Paiement sécurisé · propulsé par <b>Nafa Billing</b></p>
+      <p class="mut" style="text-align:center;font-size:13px" data-um-reveal data-um-delay="200">Paiement sécurisé · propulsé par <b>Nafa Billing</b></p>
     </div>`;
-    return reply.type('text/html').send(page(`Facture ${inv.number}`, body));
+    return reply.type('text/html').send(page(`Facture ${inv.number}`, body, motionHead({ cursor: false })));
   });
 
   app.post<{ Params: { token: string }; Body: { provider?: string } }>('/pay/:token/checkout', async (req, reply) => {
